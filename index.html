@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>قصص تفاعلية بالذكاء الاصطناعي</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Adding the main PDF.js library script to fix the 'PDFJS is undefined' error -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.min.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;700&display=swap');
+        body {
+            font-family: 'Cairo', sans-serif;
+            background-color: #f3f4f6;
+            direction: rtl;
+            text-align: right;
+        }
+        .container {
+            max-width: 900px;
+        }
+        #tts-loading-spinner {
+            display: none;
+            width: 2rem;
+            height: 2rem;
+            border: 4px solid #fff;
+            border-top: 4px solid #3b82f6;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body class="bg-gray-100 flex items-center justify-center min-h-screen p-4">
+    <div class="container bg-white shadow-xl rounded-2xl p-8 space-y-8">
+
+        <!-- Upload section -->
+        <div id="upload-section" class="flex flex-col items-center space-y-6">
+            <h1 class="text-4xl font-bold text-gray-800">مرحباً بك!</h1>
+            <p class="text-xl text-gray-600">لتبدأ، قم برفع ملف PDF لتبدأ قصتك التفاعلية.</p>
+            <div class="w-full">
+                <label for="pdf-upload" class="flex flex-col items-center p-6 border-2 border-dashed border-gray-300 rounded-xl cursor-pointer hover:bg-gray-50 transition-colors">
+                    <svg class="w-12 h-12 text-gray-400" fill="currentColor" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M4 3a2 2 0 00-2 2v10a2 2 0 002 2h12a2 2 0 002-2V5a2 2 0 00-2-2H4zm12 12H4l4-8 3 6 5-4V15z"></path></svg>
+                    <span id="file-name" class="mt-2 text-sm text-gray-500">اختر ملف PDF</span>
+                </label>
+                <input id="pdf-upload" type="file" accept="application/pdf" class="hidden" />
+            </div>
+            <button id="start-story-btn" class="w-full px-6 py-3 bg-blue-600 text-white font-bold rounded-xl shadow-lg hover:bg-blue-700 transition-colors opacity-50 cursor-not-allowed" disabled>
+                ابدأ القصة
+            </button>
+        </div>
+
+        <!-- Story and choices section -->
+        <div id="story-section" class="hidden flex flex-col items-center space-y-6">
+            <div class="w-full flex justify-between items-center mb-4">
+                <button id="summarize-btn" class="px-4 py-2 bg-purple-600 text-white font-bold rounded-xl shadow-md hover:bg-purple-700 transition-colors">
+                    ✨ تلخيص القصة حتى الآن ✨
+                </button>
+                <button id="read-aloud-btn" class="flex items-center justify-center px-4 py-2 bg-green-600 text-white font-bold rounded-xl shadow-md hover:bg-green-700 transition-colors">
+                    <span id="tts-btn-text">✨ اقرأ بصوت عالٍ ✨</span>
+                    <div id="tts-loading-spinner" class="mr-2"></div>
+                </button>
+            </div>
+            <div id="story-text" class="text-lg text-gray-800 leading-relaxed bg-gray-50 p-6 rounded-xl w-full">
+                <!-- Story text will be injected here -->
+            </div>
+            <div id="choices-container" class="w-full space-y-4">
+                <!-- Buttons for choices will be injected here -->
+            </div>
+        </div>
+
+        <!-- Loading spinner for story generation -->
+        <div id="loading-spinner" class="hidden flex justify-center items-center h-48">
+            <div class="w-16 h-16 border-4 border-blue-500 border-dashed rounded-full animate-spin"></div>
+        </div>
+    </div>
+
+    <script type="module">
+        // Import PDF.js library for parsing PDF files
+        const PDFJS = window['pdfjs-dist/build/pdf'];
+        PDFJS.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.worker.min.js';
+
+        const uploadSection = document.getElementById('upload-section');
+        const storySection = document.getElementById('story-section');
+        const loadingSpinner = document.getElementById('loading-spinner');
+        const pdfUpload = document.getElementById('pdf-upload');
+        const startStoryBtn = document.getElementById('start-story-btn');
+        const fileNameSpan = document.getElementById('file-name');
+        const storyTextDiv = document.getElementById('story-text');
+        const choicesContainer = document.getElementById('choices-container');
+        const summarizeBtn = document.getElementById('summarize-btn');
+        const readAloudBtn = document.getElementById('read-aloud-btn');
+        const ttsBtnText = document.getElementById('tts-btn-text');
+        const ttsLoadingSpinner = document.getElementById('tts-loading-spinner');
+
+        let storyHistory = [];
+        let storySummary = "";
+        let audioContext;
+
+        // Helper function to convert base64 to ArrayBuffer
+        function base64ToArrayBuffer(base64) {
+            const binaryString = atob(base64);
+            const len = binaryString.length;
+            const bytes = new Uint8Array(len);
+            for (let i = 0; i < len; i++) {
+                bytes[i] = binaryString.charCodeAt(i);
+            }
+            return bytes.buffer;
+        }
+
+        // Helper function to convert PCM audio to WAV blob
+        function pcmToWav(pcm16, sampleRate) {
+            const dataLength = pcm16.length * 2;
+            const buffer = new ArrayBuffer(44 + dataLength);
+            const view = new DataView(buffer);
+
+            let offset = 0;
+            const writeString = (str) => {
+                for (let i = 0; i < str.length; i++) {
+                    view.setUint8(offset + i, str.charCodeAt(i));
+                }
+                offset += str.length;
+            };
+
+            // RIFF header
+            writeString('RIFF');
+            view.setUint32(offset, 36 + dataLength, true); offset += 4;
+            writeString('WAVE');
+            
+            // FMT sub-chunk
+            writeString('fmt ');
+            view.setUint32(offset, 16, true); offset += 4;
+            view.setUint16(offset, 1, true); offset += 2; // AudioFormat: 1 = PCM
+            view.setUint16(offset, 1, true); offset += 2; // NumChannels: 1
+            view.setUint32(offset, sampleRate, true); offset += 4;
+            view.setUint32(offset, sampleRate * 2, true); offset += 4; // ByteRate
+            view.setUint16(offset, 2, true); offset += 2; // BlockAlign
+            view.setUint16(offset, 16, true); offset += 2; // BitsPerSample
+            
+            // DATA sub-chunk
+            writeString('data');
+            view.setUint32(offset, dataLength, true); offset += 4;
+            
+            // Write PCM data
+            for (let i = 0; i < pcm16.length; i++, offset += 2) {
+                view.setInt16(offset, pcm16[i], true);
+            }
+
+            return new Blob([view], { type: 'audio/wav' });
+        }
+
+
+        // Function to handle the PDF file upload
+        pdfUpload.addEventListener('change', (event) => {
+            const file = event.target.files[0];
+            if (file) {
+                fileNameSpan.textContent = file.name;
+                startStoryBtn.disabled = false;
+                startStoryBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+                startStoryBtn.classList.add('bg-blue-600', 'hover:bg-blue-700');
+            } else {
+                fileNameSpan.textContent = 'اختر ملف PDF';
+                startStoryBtn.disabled = true;
+                startStoryBtn.classList.add('opacity-50', 'cursor-not-allowed');
+                startStoryBtn.classList.remove('bg-blue-600', 'hover:bg-blue-700');
+            }
+        });
+
+        // Function to extract text from a PDF file
+        async function extractTextFromPdf(file) {
+            const reader = new FileReader();
+            return new Promise((resolve, reject) => {
+                reader.onload = async (e) => {
+                    const typedarray = new Uint8Array(e.target.result);
+                    const pdf = await PDFJS.getDocument(typedarray).promise;
+                    let textContent = '';
+                    for (let i = 1; i <= pdf.numPages; i++) {
+                        const page = await pdf.getPage(i);
+                        const text = await page.getTextContent();
+                        textContent += text.items.map(item => item.str).join(' ');
+                    }
+                    resolve(textContent);
+                };
+                reader.onerror = (e) => reject(e);
+                reader.readAsArrayBuffer(file);
+            });
+        }
+
+        // Function to send data to the backend API and get a story part
+        async function getStoryFromAPI(prompt) {
+            loadingSpinner.classList.remove('hidden');
+            storySection.classList.add('hidden');
+
+            const payload = {
+                contents: [{
+                    parts: [{ text: prompt }]
+                }],
+                generationConfig: {
+                    responseMimeType: "application/json",
+                    responseSchema: {
+                        type: "OBJECT",
+                        properties: {
+                            storyPart: { "type": "STRING" },
+                            choices: {
+                                "type": "ARRAY",
+                                "items": { "type": "STRING" }
+                            }
+                        }
+                    }
+                }
+            };
+
+            // Use the gemini-2.5-flash-preview-05-20 model for text generation
+            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=`;
+
+            let response;
+            let result;
+            let retries = 0;
+            const maxRetries = 5;
+            const delay = 1000; // 1 second initial delay
+
+            while (retries < maxRetries) {
+                try {
+                    response = await fetch(apiUrl, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+
+                    if (response.status === 429) {
+                        // Implement exponential backoff for rate limiting
+                        await new Promise(res => setTimeout(res, delay * Math.pow(2, retries)));
+                        retries++;
+                        continue;
+                    }
+
+                    result = await response.json();
+                    break; // Success, exit the loop
+                } catch (error) {
+                    console.error('Error fetching story:', error);
+                    await new Promise(res => setTimeout(res, delay * Math.pow(2, retries)));
+                    retries++;
+                }
+            }
+
+            loadingSpinner.classList.add('hidden');
+            storySection.classList.remove('hidden');
+
+            if (!result || !result.candidates || result.candidates.length === 0) {
+                console.error("API response was empty or malformed.");
+                storyTextDiv.innerHTML = "حدث خطأ. يرجى المحاولة مرة أخرى.";
+                choicesContainer.innerHTML = '';
+                return null;
+            }
+
+            try {
+                const jsonResponse = JSON.parse(result.candidates[0].content.parts[0].text);
+                return jsonResponse;
+            } catch (error) {
+                console.error("Failed to parse JSON from API response:", error);
+                storyTextDiv.innerHTML = "حدث خطأ في معالجة القصة. يرجى المحاولة مرة أخرى.";
+                choicesContainer.innerHTML = '';
+                return null;
+            }
+        }
+        
+        // Function to read the story text aloud using Gemini TTS API
+        async function readStoryText(text) {
+            ttsBtnText.textContent = '';
+            ttsLoadingSpinner.style.display = 'block';
+
+            const prompt = `Say cheerfully in a professional Arabian female voice: ${text}`;
+            const payload = {
+                contents: [{ parts: [{ text: prompt }] }],
+                generationConfig: {
+                    responseModalities: ["AUDIO"],
+                    speechConfig: {
+                        voiceConfig: {
+                            prebuiltVoiceConfig: { voiceName: "Zephyr" }
+                        }
+                    }
+                },
+                model: "gemini-2.5-flash-preview-tts"
+            };
+
+            const apiKey = "";
+            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${apiKey}`;
+
+            try {
+                const response = await fetch(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+
+                const result = await response.json();
+                const part = result?.candidates?.[0]?.content?.parts?.[0];
+                const audioData = part?.inlineData?.data;
+                const mimeType = part?.inlineData?.mimeType;
+
+                if (audioData && mimeType && mimeType.startsWith("audio/")) {
+                    const sampleRateMatch = mimeType.match(/rate=(\d+)/);
+                    const sampleRate = sampleRateMatch ? parseInt(sampleRateMatch[1], 10) : 16000;
+                    const pcmData = base64ToArrayBuffer(audioData);
+                    const pcm16 = new Int16Array(pcmData);
+                    const wavBlob = pcmToWav(pcm16, sampleRate);
+                    const audioUrl = URL.createObjectURL(wavBlob);
+                    const audio = new Audio(audioUrl);
+                    audio.play();
+                } else {
+                    console.error("No audio data or invalid mime type in API response.");
+                    alert("عذراً، لم أستطع توليد الصوت.");
+                }
+
+            } catch (error) {
+                console.error("Error generating or playing audio:", error);
+                alert("حدث خطأ في توليد الصوت. يرجى المحاولة مرة أخرى.");
+            } finally {
+                ttsBtnText.textContent = '✨ اقرأ بصوت عالٍ ✨';
+                ttsLoadingSpinner.style.display = 'none';
+            }
+        }
+        
+        // Function to summarize the story so far
+        async function summarizeStory() {
+            const currentStory = Array.from(storyTextDiv.children).map(p => p.textContent).join('\n\n');
+            const fullHistoryPrompt = `أنت مساعد تلخيص محترف. بناءً على الملخص الأصلي: "${storySummary}"، وتطور القصة حتى هذه النقطة: "${currentStory}". قم بتلخيص القصة حتى الآن في فقرة واحدة لا تزيد عن 50 كلمة.`;
+
+            const response = await getStoryFromAPI(fullHistoryPrompt);
+            if (response && response.storyPart) {
+                alert(`ملخص القصة:\n\n${response.storyPart}`);
+            } else {
+                alert("عذراً، لم أستطع تلخيص القصة.");
+            }
+        }
+
+        // Event listener for the summarize button
+        summarizeBtn.addEventListener('click', summarizeStory);
+
+        // Event listener for the read aloud button
+        readAloudBtn.addEventListener('click', () => {
+            const currentText = storyTextDiv.lastElementChild ? storyTextDiv.lastElementChild.textContent : '';
+            if (currentText) {
+                readStoryText(currentText);
+            } else {
+                alert("لا يوجد نص للقراءة.");
+            }
+        });
+
+        // Function to render the story and choices
+        function renderStory(storyPart, choices) {
+            const newStoryPart = document.createElement('p');
+            newStoryPart.innerHTML = storyPart.replace(/\n/g, '<br>');
+            storyTextDiv.appendChild(newStoryPart);
+
+            choicesContainer.innerHTML = '';
+            // Add a check to ensure choices is an array before iterating
+            if (choices && Array.isArray(choices) && choices.length > 0) {
+                choices.forEach((choice, index) => {
+                    const choiceBtn = document.createElement('button');
+                    choiceBtn.textContent = choice;
+                    choiceBtn.className = 'w-full px-4 py-3 bg-gray-200 text-gray-800 font-bold rounded-xl shadow-md hover:bg-gray-300 transition-colors';
+                    choiceBtn.addEventListener('click', () => handleChoice(choice, storyPart));
+                    choicesContainer.appendChild(choiceBtn);
+                });
+            } else {
+                const message = document.createElement('p');
+                message.textContent = 'انتهت القصة! يمكنك الآن حفظها.';
+                message.className = 'text-center text-gray-500';
+                choicesContainer.appendChild(message);
+
+                const saveButton = document.createElement('button');
+                saveButton.textContent = 'حفظ القصة';
+                saveButton.className = 'w-full px-6 py-3 bg-green-600 text-white font-bold rounded-xl shadow-lg hover:bg-green-700 transition-colors mt-4';
+                saveButton.addEventListener('click', saveStory);
+                choicesContainer.appendChild(saveButton);
+            }
+        }
+        
+        // Function to handle saving the story as a text file
+        function saveStory() {
+            let fullStoryText = "";
+
+            // Reconstruct the full story from the history and the final part
+            for (const interaction of storyHistory) {
+                fullStoryText += interaction.storyPart + "\n\n" + "اختيار المستخدم: " + interaction.choice + "\n\n";
+            }
+            fullStoryText += storyTextDiv.lastElementChild.textContent;
+
+            // Create a Blob from the story text
+            const blob = new Blob([fullStoryText], { type: 'text/plain;charset=utf-8' });
+
+            // Create a link element to trigger the download
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(blob);
+            link.download = 'قصتي-التفاعلية.txt';
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+        }
+
+
+        // Function to handle user's choice
+        async function handleChoice(choice, previousStoryPart) {
+            storyHistory.push({
+                storyPart: previousStoryPart,
+                choice: choice
+            });
+            await generateNextStoryPart();
+        }
+
+        // Function to generate the next part of the story
+        async function generateNextStoryPart() {
+            // Build the prompt using the summary and the last part of the story
+            const latestInteraction = storyHistory[storyHistory.length - 1];
+            const prompt = `أنت راوي قصص محترف. بناءً على الملخص التالي: "${storySummary}"، ومع الأخذ في الاعتبار الجزء الأخير من القصة: "${latestInteraction.storyPart}" واختيار المستخدم: "${latestInteraction.choice}". أكمل القصة بفقرة واحدة لا تزيد عن 50 كلمة. بعد ذلك، قم بإنشاء خيارين (لا تزيد عن 10 كلمات لكل خيار) للمستخدم ليواصل القصة. يجب أن يكون الإخراج بصيغة JSON فقط بهذا الشكل: {"storyPart": "...", "choices": ["...", "..."]}`;
+
+            const response = await getStoryFromAPI(prompt);
+            if (response) {
+                renderStory(response.storyPart, response.choices);
+            }
+        }
+
+        // Event listener for the start button
+        startStoryBtn.addEventListener('click', async () => {
+            const file = pdfUpload.files[0];
+            if (!file) return;
+
+            uploadSection.classList.add('hidden');
+            loadingSpinner.classList.remove('hidden');
+
+            try {
+                const pdfText = await extractTextFromPdf(file);
+                // Initial prompt: ask for a summary and the first part of the story
+                const initialPrompt = `أنت راوي قصص محترف. قم بقراءة القصة التالية وقم بتلخيصها في 100 كلمة أو أقل، ثم اكتب أول فقرة من قصة تفاعلية جديدة بناءً على هذا الملخص. بعد ذلك، قم بإنشاء خيارين (لا تزيد عن 10 كلمات لكل خيار) للمستخدم ليواصل القصة. يجب أن يكون الإخراج بصيغة JSON فقط بهذا الشكل: {"summary": "...", "storyPart": "...", "choices": ["...", "..."]}. القصة: ${pdfText}`;
+                
+                const response = await getStoryFromAPI(initialPrompt);
+                if (response) {
+                    storySummary = response.summary;
+                    storyHistory = []; // Reset history for the new story
+                    storyTextDiv.innerHTML = ''; // Clear previous content
+                    renderStory(response.storyPart, response.choices);
+                }
+            } catch (error) {
+                console.error("Error processing PDF or generating story:", error);
+                alert("حدث خطأ في معالجة ملف PDF أو توليد القصة. يرجى التأكد من أن الملف نصي.");
+                uploadSection.classList.remove('hidden');
+                loadingSpinner.classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>
